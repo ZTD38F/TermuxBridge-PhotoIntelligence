@@ -8,6 +8,17 @@ from typing import Any
 from photo_config import STATE_DIR
 from photo_settings import effective,load,update,PROFILES
 
+def checkpoint_time(payload:dict[str,Any],now:float)->float:
+    """Return zero when the saved progress time cannot be trusted."""
+    value=payload.get("coverage_updated_at")
+    if isinstance(value,bool):
+        return 0.0
+    try:
+        stamp=float(value)
+    except (TypeError,ValueError,OverflowError):
+        return 0.0
+    return stamp if math.isfinite(stamp) and 0 < stamp <= now else 0.0
+
 def _read(path:Path,default):
     try:return json.loads(path.read_text())
     except Exception:return default
@@ -27,14 +38,8 @@ def install(g:dict[str,Any])->None:
         w=_read(STATE_DIR/"source_watcher_status.json",{"ok":False,"state":"NOT_STARTED"})
         # Older scheduler payloads lack coverage_updated_at. A fresh heartbeat
         # must not make the old progress snapshot appear current.
-        stamp=p.get("coverage_updated_at")
-        try:
-            stamp=0.0 if isinstance(stamp,bool) else float(stamp or 0)
-        except (TypeError,ValueError,OverflowError):
-            stamp=0.0
         now=time.time()
-        if not math.isfinite(stamp) or not 0 < stamp <= now:
-            stamp=0.0
+        stamp=checkpoint_time(p,now)
         age=now-stamp if stamp else None
         p["coverage_updated_at"]=stamp or None
         p["coverage_age_seconds"]=round(age,1) if age is not None else None

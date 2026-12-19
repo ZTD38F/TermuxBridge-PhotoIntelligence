@@ -11,6 +11,7 @@ import fcntl,json,os,signal,subprocess,threading,time
 from concurrent.futures import ThreadPoolExecutor,TimeoutError as FutureTimeout
 from pathlib import Path
 import gallery_bridge_tools as g
+from gallery_pipeline import checkpoint_time
 from photo_config import STATE_DIR,ensure_dirs
 from photo_settings import effective
 COVERAGE_POLL_INTERVAL=60.0
@@ -80,7 +81,7 @@ def _refresh_coverage_in_background() -> None:
                 current["coverage"]=snapshot
                 current["coverage_updated_at"]=time.time()
                 current.pop("coverage_refresh_error",None)
-            stamp=float(current.get("coverage_updated_at",0) or 0)
+            stamp=checkpoint_time(current,time.time())
             current["coverage_stale"]=not (stamp>0 and 0<=time.time()-stamp<=120)
             atomic(STATUS,current)
     finally:
@@ -97,7 +98,7 @@ def _heartbeat(stage,cfg,b):
     now=time.time()
     with _STATUS_LOCK:
         current=read_json(STATUS,{})
-        stamp=float(current.get("coverage_updated_at",0) or 0)
+        stamp=checkpoint_time(current,now)
         current.update({"ok":True,"state":"RUNNING","phase":stage,
                         "profile":cfg.get("profile","balanced"),"pid":os.getpid(),
                         "battery":b,"timestamp":now,
