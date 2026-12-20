@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import json
 import math
@@ -30,6 +31,17 @@ except ImportError:
     PIL_AVAILABLE = False
 
 DB_PATH = STATE_DIR / "gallery.sqlite3"
+_COVERAGE_READER = ContextVar("gallery_coverage_reader", default=False)
+
+
+@contextmanager
+def coverage_reader():
+    """Confine the background reader to the existing index, never create it."""
+    marker = _COVERAGE_READER.set(True)
+    try:
+        yield
+    finally:
+        _COVERAGE_READER.reset(marker)
 
 IMAGE_EXTS = {
     ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff",
@@ -57,6 +69,11 @@ def _schema(props: dict[str, Any] | None = None, required: list[str] | None = No
 
 
 def _db() -> sqlite3.Connection:
+    if _COVERAGE_READER.get():
+        conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        return conn
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     conn = sqlite3.connect(DB_PATH, timeout=20)
     conn.row_factory = sqlite3.Row
