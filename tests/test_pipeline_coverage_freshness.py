@@ -151,6 +151,31 @@ class CoverageFreshnessTests(unittest.TestCase):
         self.status.write_text(json.dumps({'coverage_updated_at':t-200,'timestamp':t}))
         self.assertTrue(self.tool()['pipeline']['coverage_stale'])
 
+    def test_invalid_or_future_checkpoint_never_uses_heartbeat(self):
+        for stamp in (time.time()+600, "NaN", "Infinity", -1, True):
+            with self.subTest(stamp=stamp):
+                self.status.write_text(json.dumps({"coverage_updated_at":stamp,"timestamp":time.time()}))
+                before=self.status.read_bytes()
+                p=self.tool()["pipeline"]
+                self.assertTrue(p["coverage_stale"])
+                self.assertIsNone(p["coverage_updated_at"])
+                self.assertIsNone(p["coverage_age_seconds"])
+                self.assertEqual(self.status.read_bytes(),before)
+
+    def test_bad_checkpoint_does_not_break_heartbeat(self):
+        scheduler._LAST_COVERAGE_CHECK=time.monotonic()
+        for stamp in ("broken",{},True,time.time()+500):
+            with self.subTest(stamp=stamp):
+                self.status.write_text(json.dumps({"coverage_updated_at":stamp,"coverage":{"library":9}}))
+                self.heartbeat()
+                self.assertEqual(self.read()["state"],"RUNNING")
+                self.assertEqual(self.read()["coverage"],{"library":9})
+                self.assertTrue(self.read()["coverage_stale"])
+
+    def test_explicit_stale_checkpoint_is_preserved(self):
+        self.status.write_text(json.dumps({"coverage_updated_at":time.time()-1,"coverage_stale":True}))
+        self.assertTrue(self.tool()["pipeline"]["coverage_stale"])
+
     def test_health_detects_same_release_orphan_without_signaling(self):
         import os
         now=time.time()
