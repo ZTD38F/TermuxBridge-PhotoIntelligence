@@ -11,7 +11,7 @@ import fcntl,json,os,signal,subprocess,threading,time
 from concurrent.futures import ThreadPoolExecutor,TimeoutError as FutureTimeout
 from pathlib import Path
 import gallery_bridge_tools as g
-from gallery_pipeline import checkpoint_time
+from gallery_pipeline import coverage_stale
 from photo_config import STATE_DIR,ensure_dirs
 from photo_settings import effective
 COVERAGE_POLL_INTERVAL=60.0
@@ -65,7 +65,8 @@ def _refresh_coverage_in_background() -> None:
     """Bounded to one outstanding read-only snapshot, never blocks liveness."""
     try:
         try:
-            snapshot=coverage()
+            with g.coverage_reader():
+                snapshot=coverage()
             error=None
         except Exception:
             snapshot=None
@@ -73,16 +74,16 @@ def _refresh_coverage_in_background() -> None:
         with _STATUS_LOCK:
             current=read_json(STATUS,{})
             # A prior cycle or a newer owner may have finished meanwhile.
-            if current.get("state")!="RUNNING" or current.get("pid")!=os.getpid():
+            if current.get("state")!="RUNNING" or not current.get("phase") or current.get("pid")!=os.getpid():
                 return
             if error:
                 current["coverage_refresh_error"]=error
             else:
                 current["coverage"]=snapshot
                 current["coverage_updated_at"]=time.time()
+                current["coverage_stale"]=False
                 current.pop("coverage_refresh_error",None)
-            stamp=checkpoint_time(current,time.time())
-            current["coverage_stale"]=not (stamp>0 and 0<=time.time()-stamp<=120)
+            current["coverage_stale"]=coverage_stale(current,time.time())
             atomic(STATUS,current)
     finally:
         _COVERAGE_LOCK.release()
@@ -98,11 +99,10 @@ def _heartbeat(stage,cfg,b):
     now=time.time()
     with _STATUS_LOCK:
         current=read_json(STATUS,{})
-        stamp=checkpoint_time(current,now)
         current.update({"ok":True,"state":"RUNNING","phase":stage,
                         "profile":cfg.get("profile","balanced"),"pid":os.getpid(),
-                        "battery":b,"timestamp":now,
-                        "coverage_stale":not (stamp>0 and 0<=now-stamp<=120)})
+                        "battery":b,"timestamp":now})
+        current["coverage_stale"]=coverage_stale(current,now)
         atomic(STATUS,current)
     mono=time.monotonic()
     if (not _LAST_COVERAGE_CHECK or mono-_LAST_COVERAGE_CHECK>=COVERAGE_POLL_INTERVAL):
